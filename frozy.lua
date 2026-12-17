@@ -13,9 +13,31 @@ end
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if env.__FROZYHUB_UNLOAD then pcall(env.__FROZYHUB_UNLOAD) end
 
-local okR, Rayfield = pcall(loadstring, game:HttpGet("https://sirius.menu/rayfield"))
-if not okR or not Rayfield then
-    warn("[Frozy Hub] Failed to load Rayfield UI.")
+local function loadRayfield()
+    local urls = {
+        "https://sirius.menu/rayfield",
+        "https://raw.githubusercontent.com/shlexware/Rayfield/main/sirius",
+    }
+    for _, url in ipairs(urls) do
+        local ok, src = pcall(function() return game:HttpGet(url) end)
+        if ok and type(src) == "string" and #src > 200 then
+            local ok2, lib = pcall(loadstring, src)
+            if ok2 and lib then
+                print("[Frozy Hub] Rayfield loaded from " .. url)
+                return lib
+            else
+                warn("[Frozy Hub] loadstring failed for " .. url .. ": " .. tostring(lib))
+            end
+        else
+            warn("[Frozy Hub] HttpGet failed for " .. url .. ": " .. tostring(src))
+        end
+    end
+    return nil
+end
+
+local Rayfield = loadRayfield()
+if not Rayfield then
+    warn("[Frozy Hub] All Rayfield mirrors failed. Check your console.")
     return
 end
 
@@ -160,7 +182,7 @@ local Detected = {
 }
 
 -- =========================================================
--- UNLOAD & BASIC CLEANUP
+-- UNLOAD & CLEANUP
 -- =========================================================
 
 local function clearEspKind(kind)
@@ -350,7 +372,7 @@ local function classify(inst)
 end
 
 -- =========================================================
--- SMART SCANNING (folder-based + fallback)
+-- SMART SCANNING
 -- =========================================================
 
 local terrain = workspace:FindFirstChildOfClass("Terrain")
@@ -368,40 +390,6 @@ local function scanFolder(folder, kind)
         if k == kind then table.insert(list, d) end
     end
     Entities[kind] = list
-end
-
-local function detectFolders()
-    for kind, hints in pairs(FOLDER_HINTS) do
-        -- top-level children first
-        for _, child in ipairs(workspace:GetChildren()) do
-            local lc = string.lower(child.Name)
-            for _, hint in ipairs(hints) do
-                if string.find(lc, hint, 1, true) then
-                    TrackedFolders[kind] = child
-                    break
-                end
-            end
-            if TrackedFolders[kind] then break end
-        end
-        -- second level
-        if not TrackedFolders[kind] then
-            for _, container in ipairs(workspace:GetChildren()) do
-                if container:IsA("Folder") or container:IsA("Model") then
-                    for _, child in ipairs(container:GetChildren()) do
-                        local lc = string.lower(child.Name)
-                        for _, hint in ipairs(hints) do
-                            if string.find(lc, hint, 1, true) then
-                                TrackedFolders[kind] = child
-                                break
-                            end
-                        end
-                        if TrackedFolders[kind] then break end
-                    end
-                end
-                if TrackedFolders[kind] then break end
-            end
-        end
-    end
 end
 
 local function fullScan()
@@ -424,7 +412,6 @@ local function fullScan()
 
     for k, list in pairs(temp) do Entities[k] = list end
 
-    -- folder auto-detection based on which parents hold the most results
     for kind, list in pairs(temp) do
         if #list >= 3 then
             local parents = {}
@@ -459,7 +446,7 @@ local function scanWorkspace(force)
     if unloaded then return end
     local now = os.clock()
     if not force and now - Detected.LastScan < 3 then return end
-    if not force and now - scanStartedAt < 1 then return end -- scan cooldown
+    if not force and now - scanStartedAt < 1 then return end
 
     Detected.LastScan = now
     scanStartedAt = now
@@ -473,7 +460,6 @@ local function scanWorkspace(force)
         fastScan()
     end
 
-    -- safe pos
     if Overrides.SafePos then
         Detected.SafePos = Overrides.SafePos
         Detected.SafePosSet = true
@@ -494,7 +480,7 @@ local function scanWorkspace(force)
     resolveRemotes(false)
 
     Detected.LastScanMs = (os.clock() - t0) * 1000
-    if scanId ~= myId then return end -- a newer scan started
+    if scanId ~= myId then return end
 end
 
 -- =========================================================
@@ -504,7 +490,6 @@ end
 local function addEsp(inst, kind, text, color)
     local existing = espObjects[inst]
     if existing then
-        -- update text only, no rebuild
         if existing.label then existing.label.Text = text end
         return
     end
@@ -696,7 +681,7 @@ local function nearestEnemyByPriority(origin, range)
                 if hrp and hum and hum.Health > 0 then
                     local dist = (hrp.Position - origin).Magnitude
                     if dist <= range then
-                        local score = dist + 50 -- slight penalty so NPCs take priority
+                        local score = dist + 50
                         if score < bestScore then best, bestScore = p.Character, score end
                     end
                 end
@@ -846,7 +831,7 @@ local function pvpDanger()
     if not root or not hum then return false end
     local hpPct = hum.Health / hum.MaxHealth
     if hpPct > (Config.PvPEscapeHP / 100) and Config.TargetPlayers then
-        return false -- we're fine, and targeting players is on
+        return false
     end
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer and p.Character then
@@ -931,7 +916,6 @@ local function farmLoop(myRun)
             if Config.FarmMode == "Ore" and Config.AutoPickaxe then
                 equipBestPickaxe()
             elseif Config.FarmMode == "Tree" then
-                -- try to equip axe if any
                 local char = LocalPlayer.Character
                 if char and not char:FindFirstChildOfClass("Tool") then
                     for _, t in ipairs(LocalPlayer:FindFirstChild("Backpack"):GetChildren()) do
@@ -1229,7 +1213,6 @@ LocalPlayer.OnTeleport:Connect(function()
     saveConfig()
 end)
 
--- save config periodically
 task.spawn(function()
     while not unloaded do
         task.wait(30)
