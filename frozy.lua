@@ -50,7 +50,7 @@ log("WindUI loaded")
 
 local Config = {
     Aura = false, Range = 25, Hover = 4, AttackDelay = 0.3, Abilities = true, AbilityDelay = 0.8,
-    PlayerBuffer = 15,
+    PlayerBuffer = 15, Teleport = false, BigHitbox = false, Reach = 30,
     Farm = false, FarmMode = "Ore", FarmRange = 500,
     Safety = true, SafeHP = 25, Escape = true, EscapeRange = 80, EscapeHP = 60,
     Eat = true, EatHP = 45, Noclip = false, Loot = false, Alert = true,
@@ -125,11 +125,15 @@ local scanning = false
 local function scan()
     if scanning then return end
     scanning = true
-    for _, list in pairs(Found) do table.clear(list) end
+    local old, new = Found, {}
+    for k in pairs(old) do new[k] = {} end
     for n, i in ipairs(workspace:GetDescendants()) do
+        Found = new
         pcall(classify, i)
+        Found = old
         if n % 3000 == 0 then task.wait() end
     end
+    Found = new
     if not safePos then
         local s = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
         local r = root()
@@ -178,7 +182,7 @@ local function oreAllowed(i)
     local _, tier = bestPickaxe()
     local req = 1
     for w in pairs(words(i.Name)) do req = math.max(req, ORE_REQ[w] or 1) end
-    return req <= tier
+    return tier == 0 or req <= tier
 end
 
 local function press(key)
@@ -189,15 +193,16 @@ local function press(key)
     end)
 end
 
-local lastAbility = 0
+local lastAbility, eating = 0, false
 local function attack(target, hover)
     local r, p, h = root(), partOf(target), hum()
     if not (r and p and h) or playerNear(p.Position, Config.PlayerBuffer) then return end
     local pos = p.Position + Vector3.new(0, hover, 2)
+    if not Config.Teleport then pos = r.Position end
     r.CFrame = CFrame.lookAt(pos, Vector3.new(p.Position.X, pos.Y, p.Position.Z))
     r.AssemblyLinearVelocity = Vector3.zero
     local tool = char():FindFirstChildOfClass("Tool")
-    if not tool then
+    if not tool or tool.Name:lower():find("pick") then
         for _, t in ipairs(LP.Backpack:GetChildren()) do
             local n = t.Name:lower()
             if t:IsA("Tool") and (n:find("sword") or n:find("spear") or n:find("dagger") or n:find("axe")) and not n:find("pick") then
@@ -238,14 +243,34 @@ local function eat()
     end
 end
 
+local function equipNamed(word)
+    local h = hum()
+    if not h then return end
+    for _, box in ipairs({ char(), LP.Backpack }) do
+        for _, t in ipairs(box:GetChildren()) do
+            local w = words(t.Name)
+            local n = t.Name:lower()
+            if t:IsA("Tool") and n:find(word) and not (word == "axe" and n:find("pickaxe")) then
+                if t.Parent ~= char() then h:EquipTool(t) end
+                return t
+            end
+        end
+    end
+end
+
 local function harvest(target)
     local r, p = root(), partOf(target)
     if not (r and p) then return end
     r.CFrame = CFrame.lookAt(p.Position + Vector3.new(0, 3, 4), p.Position)
     task.wait(0.2)
+    if firetouchinterest and root() and p.Parent then
+        firetouchinterest(root(), p, 0)
+        firetouchinterest(root(), p, 1)
+    end
     local prompt = target:FindFirstChildWhichIsA("ProximityPrompt", true)
     local click = target:FindFirstChildWhichIsA("ClickDetector", true)
     if prompt and fireproximityprompt then
+        prompt.HoldDuration = 0
         fireproximityprompt(prompt)
     elseif click and fireclickdetector then
         fireclickdetector(click)
@@ -265,15 +290,37 @@ local function loop(delayFn, body)
     end)
 end
 
+local COLORS = {
+    Boss = Color3.fromRGB(255, 80, 80), Ore = Color3.fromRGB(255, 200, 60),
+    Tree = Color3.fromRGB(90, 220, 120), Bush = Color3.fromRGB(180, 240, 100),
+    Loot = Color3.fromRGB(90, 200, 255),
+}
+
 local function clearEsp()
     for i, b in pairs(billboards) do b:Destroy() billboards[i] = nil end
 end
 
+-- custom theme; if this WindUI version rejects it, the built-in Dark is used
+local hex = Color3.fromHex
+local themed = pcall(function()
+    WindUI:AddTheme({
+        Name = "Frost",
+        Accent = hex("#38bdf8"), Background = hex("#0b1020"), Dialog = hex("#111827"),
+        Outline = hex("#7dd3fc"), Text = hex("#f1f5f9"), Placeholder = hex("#64748b"),
+        Button = hex("#1e293b"), Icon = hex("#7dd3fc"),
+    })
+end)
+
 local Window = WindUI:CreateWindow({ Title = "Frozy Hub", Author = "@p3py", Folder = "FrozyHub",
-    Size = UDim2.fromOffset(520, 380), Theme = "Dark" })
+    Size = UDim2.fromOffset(580, 420), Theme = themed and "Frost" or "Dark", Acrylic = false, HideSearchBar = false, Icon = "snowflake",
+    SideBarWidth = 160, Transparent = true,
+    OpenButton = { Title = "Frozy Hub", Enabled = true, Draggable = true,
+        Color = ColorSequence.new(Color3.fromRGB(80, 200, 255), Color3.fromRGB(140, 110, 255)) } })
+pcall(function() Window:Tag({ Title = "v2", Color = hex("#38bdf8") }) end)
 log("window created")
 
-local function tab(name) return Window:Tab({ Title = name }) end
+local function tab(name, icon) return Window:Tab({ Title = name, Icon = icon }) end
+local function section(t, name) t:Section({ Title = name }) end
 local function toggle(t, title, tbl, key)
     return t:Toggle({ Title = title, Value = tbl[key], Callback = function(v) tbl[key] = v end })
 end
@@ -282,38 +329,48 @@ local function slider(t, title, key, min, max, step)
         Callback = function(v) Config[key] = tonumber(v) or Config[key] end })
 end
 
-local combat = tab("Kill Aura")
+local combat = tab("Combat", "swords")
+section(combat, "Targeting")
 local auraToggle = toggle(combat, "Kill Aura (NPCs)", Config, "Aura")
-slider(combat, "Range", "Range", 5, 60)
+toggle(combat, "Teleport to target", Config, "Teleport")
+slider(combat, "Aura range", "Range", 5, 150)
+toggle(combat, "Big NPC hitbox", Config, "BigHitbox")
+slider(combat, "Hitbox reach", "Reach", 5, 100)
 slider(combat, "Hover height", "Hover", 0, 10)
-slider(combat, "Attack delay", "AttackDelay", 0.1, 1, 0.1)
+slider(combat, "Attack delay", "AttackDelay", 0.05, 1, 0.05)
+section(combat, "Attack")
 toggle(combat, "Abilities Q/F/R", Config, "Abilities")
 slider(combat, "Ability delay", "AbilityDelay", 0.3, 3, 0.1)
 
-local esp = tab("ESP")
+local esp = tab("ESP", "eye")
+section(esp, "Show")
 for _, kind in ipairs({ "Boss", "Ore", "Tree", "Bush", "Loot" }) do toggle(esp, kind, Config.Esp, kind) end
 slider(esp, "Range", "EspRange", 100, 5000, 100)
 
-local farm = tab("Auto Farm")
+local farm = tab("Farm", "pickaxe")
+section(farm, "Gathering")
 local farmToggle = toggle(farm, "Auto Farm", Config, "Farm")
 farm:Dropdown({ Title = "Mode", Values = { "Ore", "Tree", "Bush", "Loot", "Animal", "Boss" }, Value = "Ore",
     Callback = function(v) Config.FarmMode = v end })
 slider(farm, "Farm range", "FarmRange", 50, 2000, 50)
 toggle(farm, "Auto-loot within 50", Config, "Loot")
 
-local safety = tab("Safety")
+local safety = tab("Safety", "shield")
+section(safety, "Escape")
 toggle(safety, "Low HP teleport", Config, "Safety")
 slider(safety, "Safe HP %", "SafeHP", 5, 90)
 toggle(safety, "PvP Escape", Config, "Escape")
 slider(safety, "Escape range", "EscapeRange", 20, 300, 10)
 slider(safety, "Escape HP %", "EscapeHP", 10, 100, 5)
+section(safety, "Recovery and movement")
 toggle(safety, "Auto eat", Config, "Eat")
 slider(safety, "Eat HP %", "EatHP", 10, 90, 5)
 toggle(safety, "Noclip", Config, "Noclip")
 safety:Button({ Title = "Set safe point here", Callback = function() local r = root() if r then safePos = r.Position end end })
 safety:Button({ Title = "Teleport to safe point", Callback = function() teleportSafe(true) end })
 
-local info = tab("Info")
+local info = tab("Info", "info")
+section(info, "Hotkeys: F1 aura, F2 farm, F3 panic")
 toggle(info, "Boss alert", Config, "Alert")
 info:Button({ Title = "Scan now", Callback = scan })
 info:Button({ Title = "Print summary", Callback = function()
@@ -331,6 +388,35 @@ table.insert(connections, UIS.InputBegan:Connect(function(input, typing)
     end
 end))
 
+-- only non-player Humanoid models are ever in Found.Boss / Found.Enemy
+local resized = {}
+local function restoreHitboxes()
+    for part, old in pairs(resized) do
+        part.Size, part.Transparency, part.CanCollide = old[1], old[2], old[3]
+    end
+    table.clear(resized)
+end
+loop(function() return 0.5 end, function()
+    if not Config.BigHitbox then restoreHitboxes() return end
+    for part, old in pairs(resized) do
+        local m = part.Parent
+        if not (m and alive(m)) then
+            part.Size, part.Transparency, part.CanCollide = old[1], old[2], old[3]
+            resized[part] = nil
+        end
+    end
+    for _, list in ipairs({ Found.Boss, Found.Enemy }) do
+        for _, m in ipairs(list) do
+            local part = m:FindFirstChild("HumanoidRootPart")
+            if part and alive(m) and not Players:GetPlayerFromCharacter(m) then
+                resized[part] = resized[part] or { part.Size, part.Transparency, part.CanCollide }
+                part.Size = Vector3.one * Config.Reach * 2
+                part.Transparency, part.CanCollide = 0.9, false
+            end
+        end
+    end
+end)
+
 local collided = {}
 table.insert(connections, RunService.Stepped:Connect(function()
     if Config.Noclip and char() then
@@ -343,11 +429,41 @@ table.insert(connections, RunService.Stepped:Connect(function()
     end
 end))
 
+-- snow inside the window, behind the controls
+local main = Window.UIElements and Window.UIElements.Main
+local snow = Instance.new("Frame")
+snow.Name, snow.Size, snow.BackgroundTransparency = "FrozySnow", UDim2.fromScale(1, 1), 1
+snow.ClipsDescendants, snow.ZIndex = true, 0
+if main then snow.Parent = main else warn("[Frozy Hub] window frame not found, snow off") end
+local flakes = {}
+for i = 1, 18 do
+    local f = Instance.new("Frame")
+    local size = math.random(2, 4)
+    f.Size, f.BorderSizePixel = UDim2.fromOffset(size, size), 0
+    f.BackgroundColor3, f.BackgroundTransparency = Color3.new(1, 1, 1), math.random(50, 80) / 100
+    Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0)
+    f.ZIndex = 0
+    f.Parent = snow
+    flakes[i] = { f = f, x = math.random(), y = math.random(), speed = size * 0.018, phase = math.random() * 6 }
+end
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+    if not snow.Visible then return end
+    for _, k in ipairs(flakes) do
+        k.y += k.speed * dt
+        if k.y > 1 then k.y, k.x = -0.02, math.random() end
+        k.f.Position = UDim2.fromScale(k.x + math.sin(os.clock() + k.phase) * 0.01, k.y)
+    end
+end))
+section(info, "Visuals")
+info:Toggle({ Title = "Snow effect", Value = true, Callback = function(v) snow.Visible = v end })
+
 env.FrozyUnload = function()
     unloaded = true
+    restoreHitboxes()
     for _, c in ipairs(connections) do c:Disconnect() end
     for p in pairs(collided) do p.CanCollide = true end
     clearEsp()
+    snow:Destroy()
     pcall(function() Window:Destroy() end)
 end
 
@@ -357,35 +473,49 @@ log("scan done:", #Found.Enemy, "enemies,", #Found.Boss, "bosses,", #Found.Ore, 
 loop(function() return 5 end, scan)
 
 -- one movement loop, so aura and farm never fight over your position
-local lastPos, lastMoved, lastTarget = nil, 0, nil
+local lastMoved, lastTarget = 0, nil
+local skipped = setmetatable({}, { __mode = "k" })
+local function fresh(i) return (skipped[i] or 0) < os.clock() end
+local function fightable(m)
+    local p = partOf(m)
+    return alive(m) and p and not playerNear(p.Position, Config.PlayerBuffer)
+end
 loop(function() return Config.AttackDelay end, function()
     if os.clock() < pausedUntil or not root() then return end
     if Config.Aura then
-        local t = nearest(Found.Boss, Config.Range, alive) or nearest(Found.Enemy, Config.Range, alive)
+        local t = nearest(Found.Boss, Config.Range, fightable) or nearest(Found.Enemy, Config.Range, fightable)
         if t then attack(t, Config.Hover) return end
     end
     if Config.Loot then
-        local drop = nearest(Found.Loot, 50)
-        if drop then harvest(drop) return end
+        local drop = nearest(Found.Loot, 50, fresh)
+        if drop then
+            harvest(drop)
+            skipped[drop] = os.clock() + 10
+            return
+        end
     end
     if not Config.Farm then return end
     local mode = Config.FarmMode
     if mode == "Boss" or mode == "Animal" then
-        local t = nearest(Found[mode], Config.FarmRange, alive)
+        local t = nearest(Found[mode], Config.FarmRange, fightable)
         if t then attack(t, math.min(Config.Hover, 4)) end
         return
     end
-    local t = nearest(Found[mode], Config.FarmRange, mode == "Ore" and oreAllowed or nil)
+    local t = nearest(Found[mode], Config.FarmRange, function(i) return fresh(i) and (mode ~= "Ore" or oreAllowed(i)) end)
     if not t then return end
+    if mode == "Tree" then equipNamed("axe") end
     if mode == "Ore" then
+        if select(2, bestPickaxe()) == 0 then equipNamed("pick") end
         local pick = bestPickaxe()
         if pick and pick.Parent ~= char() then hum():EquipTool(pick) end
     end
     if t ~= lastTarget then lastTarget, lastMoved = t, os.clock() end
     harvest(t)
+    local held = char():FindFirstChildOfClass("Tool")
+    if held and (mode == "Tree" or mode == "Ore") then held:Activate() end
     -- stuck on the same node too long: hop up and let the next scan re-pick
     if os.clock() - lastMoved > 15 then
-        table.remove(Found[mode], table.find(Found[mode], t))
+        skipped[t] = os.clock() + 60
         root().CFrame += Vector3.new(0, 20, 0)
     end
 end)
@@ -395,7 +525,10 @@ loop(function() return 0.2 end, function()
     local hp = hpPct()
     if Config.Safety and hp <= Config.SafeHP then teleportSafe() end
     if Config.Escape and hp <= Config.EscapeHP and playerNear(root().Position, Config.EscapeRange) then teleportSafe() end
-    if Config.Eat and hp <= Config.EatHP then eat() end
+    if Config.Eat and hp <= Config.EatHP and not eating then
+        eating = true
+        task.spawn(function() pcall(eat) eating = false end)
+    end
 end)
 
 loop(function() return 0.5 end, function()
@@ -417,6 +550,7 @@ loop(function() return 0.5 end, function()
                         b.ResetOnSpawn = false
                         billboards[i] = b
                     end
+                    b.label.TextColor3 = COLORS[kind]
                     b.label.Text = string.format("%s [%s %d]", i.Name, kind, d)
                     seen[i] = true
                 end
